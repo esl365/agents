@@ -1,0 +1,10 @@
+packages:
+  - agents-manage-api
+  - agents-run-api
+  - agents-manage-ui
+  - agents-cli
+  - agents-ui
+  - agents-docs
+  - agents-cookbook
+  - test-agents
+  - "packages/*"

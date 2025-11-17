@@ -1,0 +1,39 @@
+## Authentication
+
+Choose the authentication method:
+
+<Tabs>
+<Tab title="Using an API Key">
+
+**Create an API Key:**
+1. Open the Visual Builder Dashboard
+2. Go to your Project → **API Keys**
+3. Click **Create**, select the target agent
+4. Copy the API key (it will be shown once) and store it securely
+
+**Request Header:**
+```http
+Authorization: Bearer <api_key>
+```
+</Tab>
+
+<Tab title="Without API key">
+
+When running the API server locally with `pnpm dev`, authentication is automatically bypassed. You can use headers in the request instead:
+
+**Request Headers:**
+```http
+x-inkeep-tenant-id: <tenant-id>
+x-inkeep-project-id: <project-id>
+x-inkeep-agent-id: <agent-id>
+```
+
+<Warning>
+This mode is for development only. Never use in production as it bypasses all security checks.
+</Warning>
+
+</Tab>
+
+</Tabs>
+
+See [Authentication → Run API](/api-reference/authentication/run-api) for more details.

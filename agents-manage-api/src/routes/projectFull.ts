@@ -1,0 +1,302 @@
+import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
+import {
+  commonGetErrorResponses,
+  createApiError,
+  createFullProjectServerSide,
+  deleteFullProject,
+  ErrorResponseSchema,
+  type FullProjectDefinition,
+  FullProjectDefinitionResponse,
+  FullProjectDefinitionSchema,
+  getFullProject,
+  TenantParamsSchema,
+  TenantProjectParamsSchema,
+  updateFullProjectServerSide,
+} from '@inkeep/agents-core';
+import { z } from 'zod';
+import dbClient from '../data/db/dbClient';
+import { getLogger } from '../logger';
+
+const logger = getLogger('projectFull');
+
+const app = new OpenAPIHono();
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/project-full',
+    summary: 'Create Full Project',
+    operationId: 'create-full-project',
+    tags: ['Full Project'],
+    description:
+      'Create a complete project with all Agents, Sub Agents, tools, and relationships from JSON definition',
+    request: {
+      params: TenantParamsSchema,
+      body: {
+        content: {
+          'application/json': {
+            schema: FullProjectDefinitionSchema,
+          },
+        },
+      },
+    },
+    responses: {
+      201: {
+        description: 'Full project created successfully',
+        content: {
+          'application/json': {
+            schema: FullProjectDefinitionResponse,
+          },
+        },
+      },
+      409: {
+        description: 'Project already exists',
+        content: {
+          'application/json': {
+            schema: ErrorResponseSchema,
+          },
+        },
+      },
+      ...commonGetErrorResponses,
+    },
+  }),
+  async (c) => {
+    const { tenantId } = c.req.valid('param');
+    const projectData = c.req.valid('json');
+
+    const validatedProjectData = FullProjectDefinitionSchema.parse(projectData);
+    console.log('validatedProjectData', validatedProjectData);
+    try {
+      const createdProject = await createFullProjectServerSide(dbClient, logger)(
+        { tenantId, projectId: validatedProjectData.id },
+        validatedProjectData
+      );
+
+      return c.json({ data: createdProject }, 201);
+    } catch (error: any) {
+      // Handle duplicate project creation (PostgreSQL unique constraint violation)
+      logger.error({ error }, 'Error creating project');
+      if (error?.cause?.code === '23505') {
+        throw createApiError({
+          code: 'conflict',
+          message: `Project with ID '${projectData.id}' already exists`,
+        });
+      }
+
+      // Re-throw other errors to be handled by the global error handler
+      throw error;
+    }
+  }
+);
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/project-full/{projectId}',
+    summary: 'Get Full Project',
+    operationId: 'get-full-project',
+    tags: ['Full Project'],
+    description:
+      'Retrieve a complete project definition with all Agents, Sub Agents, tools, and relationships',
+    request: {
+      params: TenantProjectParamsSchema,
+    },
+    responses: {
+      200: {
+        description: 'Full project found',
+        content: {
+          'application/json': {
+            schema: FullProjectDefinitionResponse,
+          },
+        },
+      },
+      ...commonGetErrorResponses,
+    },
+  }),
+  async (c) => {
+    const { tenantId, projectId } = c.req.valid('param');
+
+    try {
+      const project: FullProjectDefinition | null = await getFullProject(
+        dbClient,
+        logger
+      )({
+        scopes: { tenantId, projectId },
+      });
+
+      if (!project) {
+        throw createApiError({
+          code: 'not_found',
+          message: 'Project not found',
+        });
+      }
+
+      return c.json({ data: project });
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('not found')) {
+        throw createApiError({
+          code: 'not_found',
+          message: 'Project not found',
+        });
+      }
+
+      throw createApiError({
+        code: 'internal_server_error',
+        message: error instanceof Error ? error.message : 'Failed to retrieve project',
+      });
+    }
+  }
+);
+
+// Update/upsert full project
+app.openapi(
+  createRoute({
+    method: 'put',
+    path: '/project-full/{projectId}',
+    summary: 'Update Full Project',
+    operationId: 'update-full-project',
+    tags: ['Full Project'],
+    description:
+      'Update or create a complete project with all Agents, Sub Agents, tools, and relationships from JSON definition',
+    request: {
+      params: TenantProjectParamsSchema,
+      body: {
+        content: {
+          'application/json': {
+            schema: FullProjectDefinitionSchema,
+          },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description: 'Full project updated successfully',
+        content: {
+          'application/json': {
+            schema: FullProjectDefinitionResponse,
+          },
+        },
+      },
+      201: {
+        description: 'Full project created successfully',
+        content: {
+          'application/json': {
+            schema: FullProjectDefinitionResponse,
+          },
+        },
+      },
+      ...commonGetErrorResponses,
+    },
+  }),
+  async (c) => {
+    const { tenantId, projectId } = c.req.valid('param');
+    const projectData = c.req.valid('json');
+
+    try {
+      const validatedProjectData = FullProjectDefinitionSchema.parse(projectData);
+
+      if (projectId !== validatedProjectData.id) {
+        throw createApiError({
+          code: 'bad_request',
+          message: `Project ID mismatch: expected ${projectId}, got ${validatedProjectData.id}`,
+        });
+      }
+
+      const existingProject: FullProjectDefinition | null = await getFullProject(
+        dbClient,
+        logger
+      )({
+        scopes: { tenantId, projectId },
+      });
+      const isCreate = !existingProject;
+
+      // Update/create the full project using server-side data layer operations
+      const updatedProject: FullProjectDefinition = isCreate
+        ? await createFullProjectServerSide(dbClient, logger)(
+            { tenantId, projectId },
+            validatedProjectData
+          )
+        : await updateFullProjectServerSide(dbClient, logger)(
+            { tenantId, projectId },
+            validatedProjectData
+          );
+
+      return c.json({ data: updatedProject }, isCreate ? 201 : 200);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        throw createApiError({
+          code: 'bad_request',
+          message: 'Invalid project definition',
+        });
+      }
+
+      if (error instanceof Error && error.message.includes('ID mismatch')) {
+        throw createApiError({
+          code: 'bad_request',
+          message: error.message,
+        });
+      }
+
+      throw createApiError({
+        code: 'internal_server_error',
+        message: error instanceof Error ? error.message : 'Failed to update project',
+      });
+    }
+  }
+);
+
+app.openapi(
+  createRoute({
+    method: 'delete',
+    path: '/project-full/{projectId}',
+    summary: 'Delete Full Project',
+    operationId: 'delete-full-project',
+    tags: ['Full Project'],
+    description:
+      'Delete a complete project and cascade to all related entities (Agents, Sub Agents, tools, relationships)',
+    request: {
+      params: TenantProjectParamsSchema,
+    },
+    responses: {
+      204: {
+        description: 'Project deleted successfully',
+      },
+      ...commonGetErrorResponses,
+    },
+  }),
+  async (c) => {
+    const { tenantId, projectId } = c.req.valid('param');
+
+    try {
+      const deleted = await deleteFullProject(
+        dbClient,
+        logger
+      )({
+        scopes: { tenantId, projectId },
+      });
+
+      if (!deleted) {
+        throw createApiError({
+          code: 'not_found',
+          message: 'Project not found',
+        });
+      }
+
+      return c.body(null, 204);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('not found')) {
+        throw createApiError({
+          code: 'not_found',
+          message: 'Project not found',
+        });
+      }
+
+      throw createApiError({
+        code: 'internal_server_error',
+        message: error instanceof Error ? error.message : 'Failed to delete project',
+      });
+    }
+  }
+);
+
+export default app;
